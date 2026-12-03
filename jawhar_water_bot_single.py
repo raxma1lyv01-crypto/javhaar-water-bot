@@ -15,7 +15,7 @@ SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJ
 ADMIN_IDS_TEXT = "1343190785"
 
 CONTACT_PHONES = ["+998(88)5085555", "+998(77)0225555"]
-WELCOME_IMAGE_URL = "https://images.unsplash.com/photo-1548839140-29a749e1cf4d?auto=format&fit=crop&w=1000&q=80"
+WELCOME_IMAGE_PATH = "photo_2026-12-03_11-56-30"
 INSTAGRAM_URL = "https://instagram.com/javhaarsuv"
 TELEGRAM_CHANNEL_URL = "https://t.me/jizzaxwater"
 
