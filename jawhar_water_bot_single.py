@@ -15,7 +15,7 @@ SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJ
 ADMIN_IDS_TEXT = "1343190785"
 
 CONTACT_PHONES = ["+998(88)5085555", "+998(77)0225555"]
-WELCOME_IMAGE_PATH = "photo_2026-12-03_11-56-30"
+WELCOME_IMAGE_URL = "https://raw.githubusercontent.com/raxma1lyv01-crypto/javhaar-water-bot/main/photo_2026-12-03_11-56-30.jpg"
 INSTAGRAM_URL = "https://instagram.com/javhaarsuv"
 TELEGRAM_CHANNEL_URL = "https://t.me/jizzaxwater"
 
