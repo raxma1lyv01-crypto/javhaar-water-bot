@@ -9,7 +9,7 @@ from supabase import create_client, Client
 # Javhaar Water bot — bitta Python fayl (buyurtmachiga topshirish uchun tayyor)
 # O'rnatish: python -m pip install pyTelegramBotAPI supabase
 
-TOKEN = "8726179343:AAGY86InqINhDnuPFDGCjp47QNGGZeiAX_M"
+TOKEN = "8726179343:AAHu1xU9AQaHsi-gYVz6Svwk5mYlH5nKKQM"
 SUPABASE_URL = "https://ewatjdluojyujbrqwjpw.supabase.co"
 SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImV3YXRqZGx1b2p5dWpicnF3anB3Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc5NTg4NzkxOCwiZXhwIjoyMTExNDYzOTE4fQ.YJklZV0w5NNGypTHfzSLpm01FHJUulOFS-uEA7yJ3FQ"
 ADMIN_IDS_TEXT = "1343190785"
