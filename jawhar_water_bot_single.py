@@ -1,6 +1,10 @@
 import html
 import logging
+import os
+import threading
+import time
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import telebot
 from telebot import types
@@ -9,13 +13,19 @@ from supabase import create_client, Client
 # Javhaar Water bot — bitta Python fayl (buyurtmachiga topshirish uchun tayyor)
 # O'rnatish: python -m pip install pyTelegramBotAPI supabase
 
-TOKEN = "8726179343:AAHu1xU9AQaHsi-gYVz6Svwk5mYlH5nKKQM"
-SUPABASE_URL = "https://ewatjdluojyujbrqwjpw.supabase.co"
-SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImV3YXRqZGx1b2p5dWpicnF3anB3Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc5NTg4NzkxOCwiZXhwIjoyMTExNDYzOTE4fQ.YJklZV0w5NNGypTHfzSLpm01FHJUulOFS-uEA7yJ3FQ"
-ADMIN_IDS_TEXT = "1343190785"
+TOKEN = os.getenv("BOT_TOKEN", "8726179343:AAHEHDieppBEAgv-jDxSgaHKG3rcPGtEuPM")
+SUPABASE_URL = os.getenv("SUPABASE_URL", "https://ewatjdluojyujbrqwjpw.supabase.co")
+SUPABASE_KEY = os.getenv(
+    "SUPABASE_KEY",
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImV3YXRqZGx1b2p5dWpicnF3anB3Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc5NTg4NzkxOCwiZXhwIjoyMTExNDYzOTE4fQ.YJklZV0w5NNGypTHfzSLpm01FHJUulOFS-uEA7yJ3FQ",
+)
+ADMIN_IDS_TEXT = os.getenv("ADMIN_IDS", "1343190785")
+PORT = int(os.getenv("PORT", 10000))
 
 CONTACT_PHONES = ["+998(88)5085555", "+998(77)0225555"]
-WELCOME_IMAGE_URL = "https://raw.githubusercontent.com/raxma1lyv01-crypto/javhaar-water-bot/main/photo_2026-12-03_11-56-30.jpg"
+WELCOME_IMAGE_URL = (
+    "https://raw.githubusercontent.com/raxma1lyv01-crypto/javhaar-water-bot/main/photo_2026-12-03_11-56-30.jpg"
+)
 INSTAGRAM_URL = "https://instagram.com/javhaarsuv"
 TELEGRAM_CHANNEL_URL = "https://t.me/jizzaxwater"
 
@@ -48,7 +58,56 @@ supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 STATES = {}
 USER_LANG = {}
 GROUP_CHATS = set()
+CLAIMED_ORDERS = {}
 
+
+# -------------------- RENDER KEEP-ALIVE SERVER --------------------
+
+class KeepAliveHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write("Javhaar Water bot is alive".encode("utf-8"))
+
+    def log_message(self, format, *args):
+        return
+
+
+def run_keep_alive():
+    try:
+        server = HTTPServer(("0.0.0.0", PORT), KeepAliveHandler)
+        log.info("Keep-alive HTTP server %s-portda ishga tushdi.", PORT)
+        server.serve_forever()
+    except Exception:
+        log.exception("Keep-alive serverni ishga tushirishda xato")
+
+
+# -------------------- XABAR YUBORISH (RETRY BILAN) --------------------
+
+def send_message_retry(chat_id, text, reply_markup=None, attempts=3):
+    for attempt in range(1, attempts + 1):
+        try:
+            return bot.send_message(chat_id, text, reply_markup=reply_markup)
+        except Exception as e:
+            log.warning("Xabar yuborish xatosi (chat=%s, %s/%s): %s", chat_id, attempt, attempts, e)
+            if attempt < attempts:
+                time.sleep(2)
+    return None
+
+
+def send_photo_retry(chat_id, photo, caption=None, reply_markup=None, attempts=3):
+    for attempt in range(1, attempts + 1):
+        try:
+            return bot.send_photo(chat_id, photo, caption=caption, reply_markup=reply_markup)
+        except Exception as e:
+            log.warning("Rasm yuborish xatosi (chat=%s, %s/%s): %s", chat_id, attempt, attempts, e)
+            if attempt < attempts:
+                time.sleep(2)
+    return None
+
+
+# -------------------- MATNLAR VA YORDAMCHI FUNKSIYALAR --------------------
 
 def contact_block_text(lang):
     phones_formatted = "\n".join(f"• <code>{p}</code>" for p in CONTACT_PHONES)
@@ -403,17 +462,17 @@ def get_user(telegram_id):
 def ensure_client(message):
     user = get_user(message.from_user.id)
     if not user:
-        bot.send_message(message.chat.id, tr(message.from_user.id, "need_reg"))
+        send_message_retry(message.chat.id, tr(message.from_user.id, "need_reg"))
         return None
     if is_admin(message.from_user.id):
-        bot.send_message(message.chat.id, tr(message.from_user.id, "admin_no_order"))
+        send_message_retry(message.chat.id, tr(message.from_user.id, "admin_no_order"))
         return None
     return user
 
 
 def require_admin(message):
     if not is_admin(message.from_user.id):
-        bot.send_message(message.chat.id, tr(message.from_user.id, "only_admin"))
+        send_message_retry(message.chat.id, tr(message.from_user.id, "only_admin"))
         return False
     return True
 
@@ -482,9 +541,9 @@ def broadcast_to_groups(text, location=None, photo_file_id=None):
     for gid in get_all_group_ids():
         try:
             if photo_file_id:
-                bot.send_photo(gid, photo_file_id, caption=text)
+                send_photo_retry(gid, photo_file_id, caption=text)
             else:
-                bot.send_message(gid, text)
+                send_message_retry(gid, text)
             if location:
                 bot.send_location(gid, location[0], location[1])
         except Exception:
@@ -495,7 +554,7 @@ def notify_admins_new_order(order_id, text, location=None):
     markup = admin_accept_markup(order_id)
     for admin_id in ADMIN_IDS:
         try:
-            bot.send_message(admin_id, text, reply_markup=markup)
+            send_message_retry(admin_id, text, reply_markup=markup)
             if location:
                 bot.send_location(admin_id, location[0], location[1])
         except Exception:
@@ -506,7 +565,7 @@ def notify_admins_new_order(order_id, text, location=None):
 def notify_admins_passport(text, photo_file_id):
     for admin_id in ADMIN_IDS:
         try:
-            bot.send_photo(admin_id, photo_file_id, caption=text)
+            send_photo_retry(admin_id, photo_file_id, caption=text)
         except Exception:
             log.exception("Adminga pasport yuborilmadi: %s", admin_id)
     broadcast_to_groups(text, photo_file_id=photo_file_id)
@@ -517,19 +576,15 @@ def send_welcome_screen(chat_id, telegram_id):
         caption = tr(telegram_id, "admin_welcome")
     else:
         caption = f"{tr(telegram_id, 'welcome_title')}\n\n{tr(telegram_id, 'welcome_body')}"
-    try:
-        bot.send_photo(
-            chat_id,
-            WELCOME_IMAGE_URL,
-            caption=caption,
-            reply_markup=main_menu(telegram_id),
-        )
-    except Exception:
-        bot.send_message(
-            chat_id,
-            caption,
-            reply_markup=main_menu(telegram_id),
-        )
+    sent = send_photo_retry(
+        chat_id,
+        WELCOME_IMAGE_URL,
+        caption=caption,
+        reply_markup=main_menu(telegram_id),
+        attempts=2,
+    )
+    if not sent:
+        send_message_retry(chat_id, caption, reply_markup=main_menu(telegram_id))
 
 
 def save_user_profile(telegram_id, full_name, address, phone):
@@ -555,6 +610,16 @@ def save_user_profile(telegram_id, full_name, address, phone):
         }).execute()
 
 
+def status_label(telegram_id, status):
+    mapping = {
+        "pending": "st_pending",
+        "accepted": "st_accepted",
+        "completed": "st_completed",
+        "rejected": "st_rejected",
+    }
+    return tr(telegram_id, mapping.get(status, "st_pending"))
+
+
 # -------------------- GURUHGA QO'SHILGANDA --------------------
 
 @bot.my_chat_member_handler()
@@ -564,14 +629,11 @@ def on_my_chat_member(update: types.ChatMemberUpdated):
         new_status = update.new_chat_member.status
         if new_status in ("member", "administrator"):
             register_group_chat(chat)
-            try:
-                bot.send_message(
-                    chat.id,
-                    "💧 <b>Javhaar Water</b> boti guruhga ulandi!\n"
-                    "Yangi buyurtmalar va shartnoma pasportlari shu guruhga yuboriladi."
-                )
-            except Exception:
-                pass
+            send_message_retry(
+                chat.id,
+                "💧 <b>Javhaar Water</b> boti guruhga ulandi!\n"
+                "Yangi buyurtmalar va shartnoma pasportlari shu guruhga yuboriladi.",
+            )
         elif new_status in ("left", "kicked"):
             GROUP_CHATS.discard(int(chat.id))
 
@@ -590,13 +652,13 @@ def start(message):
     user = get_user(tid)
 
     if not user and not is_admin(tid):
-        bot.send_message(
+        send_message_retry(
             message.chat.id,
             TEXTS["uz"]["choose_lang"],
             reply_markup=language_inline_markup(),
         )
         STATES[tid] = {"step": "reg_name"}
-        bot.send_message(
+        send_message_retry(
             message.chat.id,
             tr(tid, "reg_ask_name"),
             reply_markup=cancel_markup(tid),
@@ -610,7 +672,7 @@ def start(message):
     TEXTS["uz"]["btn_lang"], TEXTS["ru"]["btn_lang"], TEXTS["en"]["btn_lang"]
 ))
 def change_language_menu(message):
-    bot.send_message(
+    send_message_retry(
         message.chat.id,
         tr(message.from_user.id, "choose_lang"),
         reply_markup=language_inline_markup(),
@@ -641,7 +703,7 @@ def callback_set_lang(call):
 def cancel_action(message):
     tid = message.from_user.id
     STATES.pop(tid, None)
-    bot.send_message(message.chat.id, tr(tid, "cancelled"), reply_markup=main_menu(tid))
+    send_message_retry(message.chat.id, tr(tid, "cancelled"), reply_markup=main_menu(tid))
 
 
 # -------------------- RO'YXATDAN O'TISH --------------------
@@ -651,10 +713,10 @@ def reg_step_name(message):
     tid = message.from_user.id
     name = (message.text or "").strip()
     if len(name) < 2:
-        bot.send_message(message.chat.id, tr(tid, "reg_bad_name"))
+        send_message_retry(message.chat.id, tr(tid, "reg_bad_name"))
         return
     STATES[tid] = {"step": "reg_address", "full_name": name}
-    bot.send_message(message.chat.id, tr(tid, "reg_ask_address"), reply_markup=cancel_markup(tid))
+    send_message_retry(message.chat.id, tr(tid, "reg_ask_address"), reply_markup=cancel_markup(tid))
 
 
 @bot.message_handler(func=lambda m: m.chat.type == "private" and STATES.get(m.from_user.id, {}).get("step") == "reg_address")
@@ -662,7 +724,7 @@ def reg_step_address(message):
     tid = message.from_user.id
     addr = (message.text or "").strip()
     if len(addr) < 4:
-        bot.send_message(message.chat.id, tr(tid, "reg_bad_address"))
+        send_message_retry(message.chat.id, tr(tid, "reg_bad_address"))
         return
     STATES[tid]["address"] = addr
     STATES[tid]["step"] = "reg_phone"
@@ -675,7 +737,7 @@ def reg_step_address(message):
     }[get_lang(tid)]
     markup.add(types.KeyboardButton(btn_txt, request_contact=True))
     markup.add(types.KeyboardButton(tr(tid, "cancel")))
-    bot.send_message(message.chat.id, tr(tid, "reg_ask_phone"), reply_markup=markup)
+    send_message_retry(message.chat.id, tr(tid, "reg_ask_phone"), reply_markup=markup)
 
 
 def _complete_registration(message, phone):
@@ -686,18 +748,18 @@ def _complete_registration(message, phone):
     try:
         save_user_profile(tid, full_name, address, phone)
         STATES.pop(tid, None)
-        bot.send_message(message.chat.id, tr(tid, "reg_done"), reply_markup=main_menu(tid))
+        send_message_retry(message.chat.id, tr(tid, "reg_done"), reply_markup=main_menu(tid))
         send_welcome_screen(message.chat.id, tid)
     except Exception:
         log.exception("Ro'yxatdan o'tish xatosi")
-        bot.send_message(message.chat.id, tr(tid, "reg_err"))
+        send_message_retry(message.chat.id, tr(tid, "reg_err"))
 
 
 @bot.message_handler(content_types=["contact"])
 def reg_contact_handler(message):
     tid = message.from_user.id
     if not message.contact or message.contact.user_id != tid:
-        bot.send_message(message.chat.id, tr(tid, "reg_ask_phone"))
+        send_message_retry(message.chat.id, tr(tid, "reg_ask_phone"))
         return
     _complete_registration(message, message.contact.phone_number)
 
@@ -708,7 +770,7 @@ def reg_phone_text(message):
     phone = (message.text or "").strip()
     digits = "".join(ch for ch in phone if ch.isdigit())
     if len(digits) < 7:
-        bot.send_message(message.chat.id, tr(tid, "reg_ask_phone"))
+        send_message_retry(message.chat.id, tr(tid, "reg_ask_phone"))
         return
     _complete_registration(message, phone)
 
@@ -724,7 +786,7 @@ def start_water_order(message):
         return
     tid = message.from_user.id
     STATES[tid] = {"step": "water_qty"}
-    bot.send_message(message.chat.id, tr(tid, "ask_qty"), reply_markup=cancel_markup(tid))
+    send_message_retry(message.chat.id, tr(tid, "ask_qty"), reply_markup=cancel_markup(tid))
 
 
 @bot.message_handler(func=lambda m: m.chat.type == "private" and STATES.get(m.from_user.id, {}).get("step") == "water_qty")
@@ -732,13 +794,13 @@ def water_qty_step(message):
     tid = message.from_user.id
     txt = (message.text or "").strip()
     if not txt.isdigit() or not (1 <= int(txt) <= 100):
-        bot.send_message(message.chat.id, tr(tid, "bad_qty"))
+        send_message_retry(message.chat.id, tr(tid, "bad_qty"))
         return
     STATES[tid].update({"quantity": int(txt), "step": "water_loc"})
     markup = types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
     markup.add(types.KeyboardButton(tr(tid, "btn_send_loc"), request_location=True))
     markup.add(types.KeyboardButton(tr(tid, "cancel")))
-    bot.send_message(message.chat.id, tr(tid, "ask_loc"), reply_markup=markup)
+    send_message_retry(message.chat.id, tr(tid, "ask_loc"), reply_markup=markup)
 
 
 def finalize_water_order(message, lat=None, lon=None, manual_address=None):
@@ -759,117 +821,105 @@ def finalize_water_order(message, lat=None, lon=None, manual_address=None):
             "address_text": addr_display,
             "status": "pending",
         }).execute()
-        order_id = str(res.data[0]["id"]) if (res.data and res.data[0].get("id") is not None) else f"ord_{int(datetime.now().timestamp())}"
+        order_id = (
+            str(res.data[0]["id"])
+            if (res.data and res.data[0].get("id") is not None)
+            else f"ord_{int(datetime.now().timestamp())}"
+        )
 
         text = (
             "🆕 <b>Javhaar Water — Yangi suv buyurtmasi</b>\n\n"
             f"🆔 Buyurtma: <code>{esc(order_id)}</code>\n"
             f"👤 Mijoz: {esc(user.get('full_name'))}\n"
             f"📞 Telefon: {esc(user.get('phone') or '-')}\n"
-            f"🏠 Manzil: {esc(addr_display)}\n"
-            f"💧 Mahsulot: 18.9 litrli suv\n"
-            f"🔢 Miqdor: {qty} dona\n"
-            "📌 Holati: Kutilmoqda ⏳"
+            f"💧 Miqdori: <b>{int(qty)} ta (18.9L)</b>\n"
+            f"🏠 Manzil: {esc(addr_display)}"
         )
-        loc = (lat, lon) if (lat is not None and lon is not None) else None
-        notify_admins_new_order(order_id, text, location=loc)
+        location = (lat, lon) if (lat is not None and lon is not None) else None
+        notify_admins_new_order(order_id, text, location=location)
+
         STATES.pop(tid, None)
-        bot.send_message(message.chat.id, tr(tid, "order_saved"), reply_markup=main_menu(tid))
+        send_message_retry(message.chat.id, tr(tid, "order_saved"), reply_markup=main_menu(tid))
     except Exception:
         log.exception("Buyurtmani saqlashda xato")
-        bot.send_message(message.chat.id, tr(tid, "order_err"), reply_markup=main_menu(tid))
+        send_message_retry(message.chat.id, tr(tid, "order_err"), reply_markup=main_menu(tid))
 
 
 @bot.message_handler(content_types=["location"])
 def water_location_handler(message):
     tid = message.from_user.id
-    state = STATES.get(tid)
-    if state and state.get("step") == "water_loc":
-        finalize_water_order(
-            message,
-            lat=message.location.latitude,
-            lon=message.location.longitude,
-        )
+    if STATES.get(tid, {}).get("step") != "water_loc" or not message.location:
+        return
+    finalize_water_order(
+        message,
+        lat=message.location.latitude,
+        lon=message.location.longitude,
+    )
 
 
 @bot.message_handler(func=lambda m: m.chat.type == "private" and STATES.get(m.from_user.id, {}).get("step") == "water_loc")
-def water_text_address_handler(message):
+def water_address_text_handler(message):
     addr = (message.text or "").strip()
     if len(addr) < 3:
-        bot.send_message(message.chat.id, tr(message.from_user.id, "ask_loc"))
+        send_message_retry(message.chat.id, tr(message.from_user.id, "ask_loc"))
         return
     finalize_water_order(message, manual_address=addr)
 
 
-# -------------------- MIJOZ: SHARTNOMA UCHUN PASPORT YUBORISH --------------------
+# -------------------- MIJOZ: SHARTNOMA PASPORTI --------------------
 
 @bot.message_handler(func=lambda m: m.chat.type == "private" and m.text in (
     TEXTS["uz"]["btn_passport"], TEXTS["ru"]["btn_passport"], TEXTS["en"]["btn_passport"]
 ))
-def start_passport_contract(message):
+def start_passport_upload(message):
     user = ensure_client(message)
     if not user:
         return
     tid = message.from_user.id
     STATES[tid] = {"step": "passport_photo"}
-    bot.send_message(message.chat.id, tr(tid, "ask_passport"), reply_markup=cancel_markup(tid))
+    send_message_retry(message.chat.id, tr(tid, "ask_passport"), reply_markup=cancel_markup(tid))
 
 
 @bot.message_handler(content_types=["photo"])
 def passport_photo_handler(message):
     tid = message.from_user.id
-    state = STATES.get(tid)
-    if not state or state.get("step") != "passport_photo":
+    if STATES.get(tid, {}).get("step") != "passport_photo":
         return
     user = ensure_client(message)
     if not user:
         return
-    photo_id = message.photo[-1].file_id
-    note = (message.caption or "").strip()
+    photo_file_id = message.photo[-1].file_id
+    caption_note = (message.caption or "").strip()
+
     try:
         supabase.table("contracts").insert({
             "client_id": user.get("id"),
             "telegram_id": tid,
-            "full_name": user.get("full_name") or "",
-            "phone": user.get("phone") or "",
-            "address": user.get("address") or "",
-            "passport_file_id": photo_id,
-            "note": note,
+            "photo_file_id": photo_file_id,
+            "note": caption_note,
             "status": "pending",
         }).execute()
-
-        caption = (
-            "🪪 <b>Javhaar Water — Shartnoma uchun pasport</b>\n\n"
-            f"👤 Mijoz: {esc(user.get('full_name'))}\n"
-            f"📞 Telefon: {esc(user.get('phone') or '-')}\n"
-            f"🏠 Manzil: {esc(user.get('address') or '-')}\n"
-            f"📝 Izoh: {esc(note or 'Yo‘q')}"
-        )
-        notify_admins_passport(caption, photo_id)
-        STATES.pop(tid, None)
-        bot.send_message(message.chat.id, tr(tid, "passport_saved"), reply_markup=main_menu(tid))
     except Exception:
-        log.exception("Pasport yuborishda xato")
-        bot.send_message(message.chat.id, tr(tid, "order_err"), reply_markup=main_menu(tid))
+        log.exception("Shartnoma pasportini bazaga yozishda xato")
+
+    text = (
+        "🪪 <b>Javhaar Water — Shartnoma uchun pasport</b>\n\n"
+        f"👤 Mijoz: {esc(user.get('full_name'))}\n"
+        f"📞 Telefon: {esc(user.get('phone') or '-')}\n"
+        f"🏠 Manzil: {esc(user.get('address') or '-')}\n"
+        f"📝 Izoh: {esc(caption_note or '-')}"
+    )
+    notify_admins_passport(text, photo_file_id)
+    STATES.pop(tid, None)
+    send_message_retry(message.chat.id, tr(tid, "passport_saved"), reply_markup=main_menu(tid))
 
 
 @bot.message_handler(func=lambda m: m.chat.type == "private" and STATES.get(m.from_user.id, {}).get("step") == "passport_photo")
-def passport_non_photo(message):
-    bot.send_message(message.chat.id, tr(message.from_user.id, "passport_only_photo"))
+def passport_non_photo_handler(message):
+    send_message_retry(message.chat.id, tr(message.from_user.id, "passport_only_photo"))
 
 
-# -------------------- MIJOZ: BUYURTMALARIM, BOG'LANISH, IJTIMOIY TARMOQ, YORDAM --------------------
-
-def format_status_label(tid, status):
-    mapping = {
-        "pending": "st_pending",
-        "accepted": "st_accepted",
-        "completed": "st_completed",
-        "rejected": "st_rejected",
-    }
-    key = mapping.get(status)
-    return tr(tid, key) if key else (status or "-")
-
+# -------------------- MIJOZ: BUYURTLARIM & BOSHQA TUGMALAR --------------------
 
 @bot.message_handler(func=lambda m: m.chat.type == "private" and m.text in (
     TEXTS["uz"]["btn_my_orders"], TEXTS["ru"]["btn_my_orders"], TEXTS["en"]["btn_my_orders"]
@@ -879,37 +929,47 @@ def my_orders_handler(message):
     if not user:
         return
     tid = message.from_user.id
-    lines = [tr(tid, "my_orders_title")]
     try:
-        q = supabase.table("orders").select("*")
-        if user.get("id") is not None:
-            q = q.eq("client_id", user["id"])
-        rows = q.order("created_at", desc=True).limit(20).execute().data or []
-        for o in rows:
-            lines.append(
-                f"\n💧 18.9L: <b>{esc(o.get('quantity'))}</b> dona | "
-                f"{esc(format_status_label(tid, o.get('status')))}"
-            )
+        rows = (
+            supabase.table("orders")
+            .select("*")
+            .eq("client_id", user.get("id"))
+            .order("id", desc=True)
+            .limit(10)
+            .execute()
+            .data
+            or []
+        )
     except Exception:
-        log.exception("Mijoz buyurtmalarini o'qishda xato")
-    if len(lines) == 1:
-        lines.append(tr(tid, "no_orders"))
-    bot.send_message(message.chat.id, "\n".join(lines))
+        log.exception("Buyurtmalarni o'qishda xato")
+        rows = []
+
+    if not rows:
+        send_message_retry(message.chat.id, f"{tr(tid, 'my_orders_title')}{tr(tid, 'no_orders')}")
+        return
+
+    lines = [tr(tid, "my_orders_title"), ""]
+    for r in rows:
+        st_txt = status_label(tid, r.get("status"))
+        lines.append(
+            f"• <code>#{esc(r.get('id'))}</code> — <b>{esc(r.get('quantity', 1))} ta</b> | {st_txt}\n"
+            f"  📍 {esc(r.get('address_text') or '-')}"
+        )
+    send_message_retry(message.chat.id, "\n".join(lines))
 
 
 @bot.message_handler(func=lambda m: m.chat.type == "private" and m.text in (
     TEXTS["uz"]["btn_contact"], TEXTS["ru"]["btn_contact"], TEXTS["en"]["btn_contact"]
 ))
-def contact_numbers_handler(message):
-    tid = message.from_user.id
-    bot.send_message(message.chat.id, contact_block_text(get_lang(tid)))
+def contact_handler(message):
+    send_message_retry(message.chat.id, contact_block_text(get_lang(message.from_user.id)))
 
 
 @bot.message_handler(func=lambda m: m.chat.type == "private" and m.text in (
     TEXTS["uz"]["btn_social"], TEXTS["ru"]["btn_social"], TEXTS["en"]["btn_social"]
 ))
 def social_handler(message):
-    bot.send_message(message.chat.id, tr(message.from_user.id, "social_text"), disable_web_page_preview=False)
+    send_message_retry(message.chat.id, tr(message.from_user.id, "social_text"))
 
 
 @bot.message_handler(func=lambda m: m.chat.type == "private" and m.text in (
@@ -918,310 +978,193 @@ def social_handler(message):
 def help_handler(message):
     tid = message.from_user.id
     key = "help_admin" if is_admin(tid) else "help_client"
-    bot.send_message(message.chat.id, tr(tid, key))
+    send_message_retry(message.chat.id, tr(tid, key))
 
 
-# -------------------- ADMIN: BUYURTMANI BITTA ADMIN QABUL QILISHI VA YETKAZILDI TUGMASI --------------------
+# -------------------- ADMIN BO'LIMLARI --------------------
 
-def _get_order_by_id(order_id):
-    res = supabase.table("orders").select("*").eq("id", int(order_id)).limit(1).execute()
-    return res.data[0] if res.data else None
-
-
-def _get_client_info(client_id):
-    if not client_id:
-        return {}
-    res = supabase.table("users").select("full_name, phone, address, telegram_id").eq("id", client_id).limit(1).execute()
-    return res.data[0] if res.data else {}
-
-
-@bot.callback_query_handler(func=lambda c: c.data.startswith("adm_claim:"))
-def admin_claim_order(call):
-    if not is_admin(call.from_user.id):
-        bot.answer_callback_query(call.id, "Faqat admin!", show_alert=True)
-        return
-
-    order_id = call.data.split(":", 1)[1]
-    admin_tid = int(call.from_user.id)
-    admin_user = get_user(admin_tid)
-    admin_name = (admin_user or {}).get("full_name") or (call.from_user.full_name or f"Admin {admin_tid}")
-
-    order = _get_order_by_id(order_id)
-    if not order:
-        bot.answer_callback_query(call.id, "Buyurtma topilmadi.", show_alert=True)
-        return
-
-    current_status = order.get("status")
-    accepted_by = order.get("accepted_by")
-
-    if current_status != "pending" or (accepted_by is not None and int(accepted_by) != admin_tid):
-        bot.answer_callback_query(
-            call.id,
-            "Bu buyurtmani boshqa admin allaqachon qabul qilgan!",
-            show_alert=True,
+def _format_orders_list(rows, title):
+    if not rows:
+        return f"<b>{esc(title)}</b>\n\nHozircha ma’lumot yo‘q."
+    lines = [f"<b>{esc(title)}</b>", ""]
+    for r in rows[:15]:
+        lines.append(
+            f"🆔 <code>#{esc(r.get('id'))}</code> | Holat: <b>{esc(r.get('status'))}</b>\n"
+            f"💧 Miqdor: <b>{esc(r.get('quantity', 1))} ta</b> | 📍 {esc(r.get('address_text') or '-')}"
         )
-        try:
-            bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
-        except Exception:
-            pass
-        return
+    return "\n\n".join(lines)
 
-    supabase.table("orders").update({
-        "status": "accepted",
-        "accepted_by": admin_tid,
-    }).eq("id", order.get("id")).eq("status", "pending").execute()
-
-    bot.answer_callback_query(call.id, "✅ Buyurtma sizga biriktirildi!")
-
-    try:
-        updated_text = (
-            f"{call.message.text or ''}\n\n"
-            f"👨‍💼 Qabul qildi: <b>{esc(admin_name)}</b>"
-        ).strip()
-        bot.edit_message_text(
-            updated_text,
-            call.message.chat.id,
-            call.message.message_id,
-            reply_markup=admin_delivered_markup(str(order.get("id"))),
-        )
-    except Exception:
-        try:
-            bot.edit_message_reply_markup(
-                call.message.chat.id,
-                call.message.message_id,
-                reply_markup=admin_delivered_markup(str(order.get("id"))),
-            )
-        except Exception:
-            pass
-
-    for other_admin in ADMIN_IDS:
-        if other_admin != admin_tid:
-            try:
-                bot.send_message(
-                    other_admin,
-                    f"ℹ️ Buyurtma <code>{esc(order.get('id'))}</code> <b>{esc(admin_name)}</b> tomonidan qabul qilindi.",
-                )
-            except Exception:
-                pass
-
-    client = _get_client_info(order.get("client_id"))
-    if client.get("telegram_id"):
-        try:
-            bot.send_message(int(client["telegram_id"]), "👨‍💼 Buyurtmangiz admin tomonidan qabul qilindi!")
-        except Exception:
-            pass
-
-
-@bot.callback_query_handler(func=lambda c: c.data.startswith("adm_done:"))
-def admin_mark_delivered(call):
-    if not is_admin(call.from_user.id):
-        bot.answer_callback_query(call.id, "Faqat admin!", show_alert=True)
-        return
-
-    order_id = call.data.split(":", 1)[1]
-    admin_tid = int(call.from_user.id)
-    order = _get_order_by_id(order_id)
-    if not order:
-        bot.answer_callback_query(call.id, "Buyurtma topilmadi.", show_alert=True)
-        return
-
-    accepted_by = order.get("accepted_by")
-    if accepted_by is not None and int(accepted_by) != admin_tid:
-        bot.answer_callback_query(
-            call.id,
-            "Faqat buyurtmani qabul qilgan admin «Yetkazildi» tugmasini bosa oladi.",
-            show_alert=True,
-        )
-        return
-
-    if order.get("status") == "completed":
-        bot.answer_callback_query(call.id, "Buyurtma allaqachon yetkazilgan.", show_alert=True)
-        return
-
-    supabase.table("orders").update({"status": "completed"}).eq("id", order.get("id")).execute()
-    bot.answer_callback_query(call.id, "📦 Buyurtma yetkazildi deb belgilandi!")
-
-    try:
-        done_text = (
-            f"{call.message.text or ''}\n\n"
-            f"✅ Holati: <b>Yetkazildi</b>"
-        ).strip()
-        bot.edit_message_text(done_text, call.message.chat.id, call.message.message_id, reply_markup=None)
-    except Exception:
-        try:
-            bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
-        except Exception:
-            pass
-
-    done_notice = (
-        f"✅ <b>Javhaar Water — Buyurtma yetkazildi</b>\n"
-        f"🆔 Buyurtma: <code>{esc(order.get('id'))}</code>\n"
-        f"💧 Miqdor: {esc(order.get('quantity'))} dona"
-    )
-    broadcast_to_groups(done_notice)
-
-    client = _get_client_info(order.get("client_id"))
-    if client.get("telegram_id"):
-        try:
-            bot.send_message(int(client["telegram_id"]), "✅ Buyurtmangiz muvaffaqiyatli yetkazildi! Rahmat.")
-        except Exception:
-            pass
-
-
-# -------------------- ADMIN MENYU BO'LIMLARI --------------------
 
 @bot.message_handler(func=lambda m: m.chat.type == "private" and m.text in (
-    TEXTS["uz"]["adm_new"], TEXTS["ru"]["adm_new"], TEXTS["en"]["adm_new"],
-    TEXTS["uz"]["adm_active"], TEXTS["ru"]["adm_active"], TEXTS["en"]["adm_active"],
-    TEXTS["uz"]["adm_all"], TEXTS["ru"]["adm_all"], TEXTS["en"]["adm_all"],
+    TEXTS["uz"]["adm_new"], TEXTS["ru"]["adm_new"], TEXTS["en"]["adm_new"]
 ))
-def admin_list_orders(message):
+def admin_new_orders(message):
     if not require_admin(message):
         return
-    tid = message.from_user.id
-    txt = message.text
     try:
-        q = supabase.table("orders").select("*")
-        if txt in (TEXTS["uz"]["adm_new"], TEXTS["ru"]["adm_new"], TEXTS["en"]["adm_new"]):
-            q = q.eq("status", "pending")
-        elif txt in (TEXTS["uz"]["adm_active"], TEXTS["ru"]["adm_active"], TEXTS["en"]["adm_active"]):
-            q = q.eq("status", "accepted")
-        rows = q.order("created_at", desc=True).limit(25).execute().data or []
-        if not rows:
-            bot.send_message(message.chat.id, "Hozircha buyurtmalar yo‘q.")
-            return
-        for o in rows:
-            client = _get_client_info(o.get("client_id"))
-            addr_val = o.get("address_text") or client.get("address") or "-"
-            text = (
-                "💧 <b>Javhaar Water buyurtmasi</b>\n"
-                f"🆔 ID: <code>{esc(o.get('id'))}</code>\n"
-                f"👤 Mijoz: {esc(client.get('full_name') or 'Mijoz')}\n"
-                f"📞 Tel: {esc(client.get('phone') or '-')}\n"
-                f"🏠 Manzil: {esc(addr_val)}\n"
-                f"🔢 Miqdor: {esc(o.get('quantity'))} dona\n"
-                f"📌 Holat: {esc(format_status_label(tid, o.get('status')))}"
-            )
-            markup = None
-            if o.get("status") == "pending":
-                markup = admin_accept_markup(str(o.get("id")))
-            elif o.get("status") == "accepted":
-                acc_by = o.get("accepted_by")
-                if acc_by is None or int(acc_by) == int(tid):
-                    markup = admin_delivered_markup(str(o.get("id")))
-
-            bot.send_message(message.chat.id, text, reply_markup=markup)
-            if o.get("latitude") is not None and o.get("longitude") is not None:
-                bot.send_location(message.chat.id, o["latitude"], o["longitude"])
+        rows = supabase.table("orders").select("*").eq("status", "pending").order("id", desc=True).limit(15).execute().data or []
     except Exception:
-        log.exception("Admin buyurtmalarini olishda xato")
-        bot.send_message(message.chat.id, "Buyurtmalarni olishda xatolik yuz berdi.")
+        rows = []
+    send_message_retry(message.chat.id, _format_orders_list(rows, "Yangi buyurtmalar"))
+
+
+@bot.message_handler(func=lambda m: m.chat.type == "private" and m.text in (
+    TEXTS["uz"]["adm_active"], TEXTS["ru"]["adm_active"], TEXTS["en"]["adm_active"]
+))
+def admin_active_orders(message):
+    if not require_admin(message):
+        return
+    try:
+        rows = supabase.table("orders").select("*").eq("status", "accepted").order("id", desc=True).limit(15).execute().data or []
+    except Exception:
+        rows = []
+    send_message_retry(message.chat.id, _format_orders_list(rows, "Qabul qilingan buyurtmalar"))
+
+
+@bot.message_handler(func=lambda m: m.chat.type == "private" and m.text in (
+    TEXTS["uz"]["adm_all"], TEXTS["ru"]["adm_all"], TEXTS["en"]["adm_all"]
+))
+def admin_all_orders(message):
+    if not require_admin(message):
+        return
+    try:
+        rows = supabase.table("orders").select("*").order("id", desc=True).limit(15).execute().data or []
+    except Exception:
+        rows = []
+    send_message_retry(message.chat.id, _format_orders_list(rows, "Barcha buyurtmalar"))
 
 
 @bot.message_handler(func=lambda m: m.chat.type == "private" and m.text in (
     TEXTS["uz"]["adm_contracts"], TEXTS["ru"]["adm_contracts"], TEXTS["en"]["adm_contracts"]
 ))
-def admin_contracts_list(message):
+def admin_contracts(message):
     if not require_admin(message):
         return
     try:
-        rows = supabase.table("contracts").select("*").order("created_at", desc=True).limit(20).execute().data or []
-        if not rows:
-            bot.send_message(message.chat.id, "Hozircha shartnoma pasportlari yo‘q.")
-            return
-        for c in rows:
-            caption = (
-                "🪪 <b>Shartnoma pasporti</b>\n"
-                f"👤 Mijoz: {esc(c.get('full_name') or '-')}\n"
-                f"📞 Tel: {esc(c.get('phone') or '-')}\n"
-                f"🏠 Manzil: {esc(c.get('address') or '-')}\n"
-                f"📝 Izoh: {esc(c.get('note') or '-')}"
-            )
-            if c.get("passport_file_id"):
-                bot.send_photo(message.chat.id, c["passport_file_id"], caption=caption)
-            else:
-                bot.send_message(message.chat.id, caption)
+        rows = supabase.table("contracts").select("*").order("id", desc=True).limit(10).execute().data or []
     except Exception:
-        log.exception("Shartnomalarni olishda xato")
-        bot.send_message(message.chat.id, "Shartnomalarni olishda xatolik yuz berdi.")
+        rows = []
+    if not rows:
+        send_message_retry(message.chat.id, "🪪 Shartnoma pasportlari hozircha yo‘q.")
+        return
+    for r in rows:
+        caption = (
+            f"🪪 Pasport <code>#{esc(r.get('id'))}</code>\n"
+            f"👤 Telegram ID: <code>{esc(r.get('telegram_id'))}</code>\n"
+            f"📝 Izoh: {esc(r.get('note') or '-')}"
+        )
+        if r.get("photo_file_id"):
+            send_photo_retry(message.chat.id, r["photo_file_id"], caption=caption)
+        else:
+            send_message_retry(message.chat.id, caption)
 
 
 @bot.message_handler(func=lambda m: m.chat.type == "private" and m.text in (
     TEXTS["uz"]["adm_stats"], TEXTS["ru"]["adm_stats"], TEXTS["en"]["adm_stats"]
 ))
-def admin_stats_handler(message):
+def admin_stats(message):
     if not require_admin(message):
         return
     try:
-        users_count = len(supabase.table("users").select("id").execute().data or [])
-        orders = supabase.table("orders").select("id, status, quantity").execute().data or []
-        total_orders = len(orders)
-        pending_cnt = sum(1 for o in orders if o.get("status") == "pending")
-        accepted_cnt = sum(1 for o in orders if o.get("status") == "accepted")
-        delivered_cnt = sum(1 for o in orders if o.get("status") == "completed")
-        total_bottles = sum(int(o.get("quantity") or 0) for o in orders)
-        groups_cnt = len(get_all_group_ids())
-
-        text = (
-            "📊 <b>Javhaar Water statistikasi</b>\n\n"
-            f"👥 Foydalanuvchilar: {users_count}\n"
-            f"📦 Jami buyurtmalar: {total_orders}\n"
-            f"⏳ Kutilmoqda: {pending_cnt}\n"
-            f"👨‍💼 Qabul qilingan: {accepted_cnt}\n"
-            f"✅ Yetkazilgan: {delivered_cnt}\n"
-            f"💧 Jami suv (18.9L): {total_bottles} dona\n"
-            f"📣 Ulangan guruhlar: {groups_cnt}"
-        )
-        bot.send_message(message.chat.id, text)
+        orders = supabase.table("orders").select("status, quantity").execute().data or []
+        users = supabase.table("users").select("id").execute().data or []
     except Exception:
-        log.exception("Statistika xatosi")
-        bot.send_message(message.chat.id, "Statistikani hisoblashda xatolik.")
+        orders, users = [], []
+
+    total_orders = len(orders)
+    pending_cnt = sum(1 for o in orders if o.get("status") == "pending")
+    accepted_cnt = sum(1 for o in orders if o.get("status") == "accepted")
+    completed_cnt = sum(1 for o in orders if o.get("status") == "completed")
+    total_bottles = sum(int(o.get("quantity") or 0) for o in orders if o.get("status") != "rejected")
+
+    text = (
+        "📊 <b>Javhaar Water — Statistika</b>\n\n"
+        f"👥 Mijozlar soni: <b>{len(users)}</b>\n"
+        f"📦 Jami buyurtmalar: <b>{total_orders}</b>\n"
+        f"⏳ Kutilmoqda: <b>{pending_cnt}</b>\n"
+        f"🚚 Qabul qilingan: <b>{accepted_cnt}</b>\n"
+        f"✅ Yetkazilgan: <b>{completed_cnt}</b>\n"
+        f"💧 Jami suv (rad etilmagan): <b>{total_bottles} ta</b>"
+    )
+    send_message_retry(message.chat.id, text)
 
 
-@bot.message_handler(commands=["myid"])
-def my_id_cmd(message):
-    bot.reply_to(message, f"ID: <code>{message.from_user.id}</code> | Chat ID: <code>{message.chat.id}</code>")
-
-
-@bot.message_handler(func=lambda m: True)
-def fallback_handler(message):
-    if message.chat.type in ("group", "supergroup"):
-        register_group_chat(message.chat)
+@bot.callback_query_handler(func=lambda c: c.data.startswith(("adm_claim:", "adm_done:")))
+def admin_order_callbacks(call):
+    if not is_admin(call.from_user.id):
+        bot.answer_callback_query(call.id, "Faqat admin uchun!", show_alert=True)
         return
+
+    action, order_id = call.data.split(":", 1)
+    admin_name = call.from_user.full_name or "Admin"
+
+    if action == "adm_claim":
+        if order_id in CLAIMED_ORDERS:
+            bot.answer_callback_query(
+                call.id,
+                f"Bu buyurtmani allaqachon {CLAIMED_ORDERS[order_id]} olgan!",
+                show_alert=True,
+            )
+            return
+        CLAIMED_ORDERS[order_id] = admin_name
+        try:
+            supabase.table("orders").update({"status": "accepted"}).eq("id", order_id).execute()
+        except Exception:
+            pass
+        bot.answer_callback_query(call.id, "✅ Buyurtma qabul qilindi!")
+        try:
+            bot.edit_message_reply_markup(
+                call.message.chat.id,
+                call.message.message_id,
+                reply_markup=admin_delivered_markup(order_id),
+            )
+        except Exception:
+            pass
+        send_message_retry(
+            call.message.chat.id,
+            f"👨‍💼 Buyurtma <code>#{esc(order_id)}</code> <b>{esc(admin_name)}</b> tomonidan qabul qilindi.",
+        )
+
+    elif action == "adm_done":
+        try:
+            supabase.table("orders").update({"status": "completed"}).eq("id", order_id).execute()
+        except Exception:
+            pass
+        bot.answer_callback_query(call.id, "✅ Yetkazildi deb belgilandi!")
+        try:
+            bot.edit_message_reply_markup(
+                call.message.chat.id,
+                call.message.message_id,
+                reply_markup=None,
+            )
+        except Exception:
+            pass
+        send_message_retry(
+            call.message.chat.id,
+            f"✅ Buyurtma <code>#{esc(order_id)}</code> yetkazildi (<b>{esc(admin_name)}</b>).",
+        )
+
+
+# -------------------- FALLBACK --------------------
+
+@bot.message_handler(func=lambda m: m.chat.type == "private")
+def fallback_private(message):
     tid = message.from_user.id
-    if message.text and message.text.startswith("/"):
-        bot.send_message(message.chat.id, tr(tid, "unknown_cmd"))
+    txt = (message.text or "").strip()
+    if txt.startswith("/"):
+        send_message_retry(message.chat.id, tr(tid, "unknown_cmd"))
     else:
-        bot.send_message(message.chat.id, tr(tid, "fallback"), reply_markup=main_menu(tid))
+        send_message_retry(message.chat.id, tr(tid, "fallback"), reply_markup=main_menu(tid))
 
 
-import os
-import threading
-from http.server import HTTPServer, BaseHTTPRequestHandler
-
-
-class HealthHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"Javhaar Water Bot is running 24/7!")
-
-    def log_message(self, format, *args):
-        pass
-
-
-def run_health_server():
-    port = int(os.environ.get("PORT", 8000))
-    server = HTTPServer(("0.0.0.0", port), HealthHandler)
-    server.serve_forever()
-
+# -------------------- ISHGA TUSHIRISH --------------------
 
 if __name__ == "__main__":
-    threading.Thread(target=run_health_server, daemon=True).start()
-    log.info("Javhaar Water bot 24/7 rejimda ishga tushmoqda...")
-    bot.infinity_polling(
-        skip_pending=True,
-        timeout=30,
-        long_polling_timeout=30,
-        allowed_updates=["message", "callback_query", "my_chat_member"],
-    )
+    threading.Thread(target=run_keep_alive, daemon=True).start()
+    while True:
+        try:
+            log.info("Javhaar Water bot ishga tushmoqda...")
+            bot.infinity_polling(timeout=20, long_polling_timeout=20, skip_pending=True)
+        except Exception as e:
+            log.exception("Polling uzildi, 5 soniyadan keyin qayta uriniladi: %s", e)
+            time.sleep(5)
